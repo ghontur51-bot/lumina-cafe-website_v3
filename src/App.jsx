@@ -1,37 +1,18 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { collection, addDoc, serverTimestamp, query, where, onSnapshot } from 'firebase/firestore';
+import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import { db, auth } from './firebase';
+import confetti from 'canvas-confetti';
 import { 
-  ShoppingBag, 
-  Menu as MenuIcon, 
-  X, 
-  Plus, 
-  Minus, 
-  Clock, 
-  MapPin, 
-  Phone, 
-  Calendar, 
-  Users, 
-  Coffee,
-  CheckCircle,
-  ArrowRight,
-  ChevronRight,
-  Sparkles,
-  Search,
-  Wand2,
-  Loader2,
-  PartyPopper,
-  Utensils,
-  Music,
-  Map as MapIcon,
-  Mic2
+  ShoppingBag, Menu as MenuIcon, X, Plus, Minus, Clock, MapPin, Phone, Calendar,
+  CalendarCheck,
+  Users, Coffee, CheckCircle, ArrowRight, Sparkles, Search, Loader2, PartyPopper, 
+  Utensils, Music, Map as MapIcon, Heart, Check, User, LogOut, Mail, Lock, FileText, CheckCircle2
 } from 'lucide-react';
 
 const COLORS = {
-  coffee: '#6F4E37',
-  deepBrown: '#3E2F2F',
-  cream: '#FDFBD4',
-  mutedGreen: '#ADEBB3',
-  softGold: '#EFBF04',
-  white: '#FFFFFF',
+  coffee: '#6F4E37', deepBrown: '#3E2F2F', cream: '#FDFBD4', 
+  mutedGreen: '#ADEBB3', softGold: '#EFBF04', white: '#FFFFFF',
 };
 
 const MENU_ITEMS = [
@@ -61,8 +42,7 @@ const Section = ({ id, children, className = "" }) => {
 
   return (
     <section 
-      ref={ref}
-      id={id} 
+      ref={ref} id={id} 
       className={`py-16 md:py-24 px-4 md:px-12 lg:px-24 transition-all duration-1000 transform ${isVisible ? 'translate-y-0 opacity-100' : 'translate-y-10 opacity-0'} ${className}`}
     >
       {children}
@@ -108,20 +88,101 @@ const Loader = ({ onFinish }) => {
   );
 };
 
+const playSuccessChime = () => {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) return;
+  const ctx = new AudioContext();
+  const playNote = (freq, startTime, duration) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, ctx.currentTime + startTime);
+    gain.gain.setValueAtTime(0, ctx.currentTime + startTime);
+    gain.gain.linearRampToValueAtTime(0.3, ctx.currentTime + startTime + 0.1);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startTime + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(ctx.currentTime + startTime);
+    osc.stop(ctx.currentTime + startTime + duration);
+  };
+  playNote(329.63, 0, 1.5); 
+  playNote(415.30, 0.1, 1.5); 
+  playNote(493.88, 0.2, 1.5); 
+  playNote(659.25, 0.35, 3.0); 
+};
+
 export default function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [isScrolled, setIsScrolled] = useState(false);
   const [activeTab, setActiveTab] = useState('All');
   const [cart, setCart] = useState([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [feedback, setFeedback] = useState(null);
-  const [bookingType, setBookingType] = useState('table'); // 'table' or 'restaurant'
+  const [, setFeedback] = useState(null);
+  const [bookingType, setBookingType] = useState('table'); 
+  const [aiSuggestions] = useState([]);
   
-  // AI State
-  const [aiPrompt, setAiPrompt] = useState("");
-  const [isAiLoading, setIsAiLoading] = useState(false);
-  const [aiSuggestions, setAiSuggestions] = useState([]);
+  // Auth & Dashboard States
+  const [user, setUser] = useState(undefined); 
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState('login');
+  const [authError, setAuthError] = useState('');
+  
+  const [userBookings, setUserBookings] = useState([]);
+  const [userOrders, setUserOrders] = useState([]);
+  const [bookingView, setBookingView] = useState('dashboard'); // 'dashboard' or 'form'
+  const [successModal, setSuccessModal] = useState({ isOpen: false, title: '', message: '' });
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (user === null) {
+      const timer = setTimeout(() => {
+        const hasSeenAuth = sessionStorage.getItem('hasSeenAuthModal');
+        if (!hasSeenAuth) {
+          setIsAuthModalOpen(true);
+          sessionStorage.setItem('hasSeenAuthModal', 'true');
+        }
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [user]);
+
+  // Sync Bookings & Orders when User Logs in
+  useEffect(() => {
+    if (user) {
+      const qBookings = query(collection(db, 'bookings'), where('userId', '==', user.uid));
+      const qOrders = query(collection(db, 'orders'), where('userId', '==', user.uid));
+      
+      const unsubBookings = onSnapshot(qBookings, (snapshot) => {
+        const data = [];
+        snapshot.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
+        data.sort((a,b) => b.createdAt?.toMillis() - a.createdAt?.toMillis());
+        setUserBookings(data);
+        if (data.length > 0) setBookingView('dashboard');
+      });
+
+      const unsubOrders = onSnapshot(qOrders, (snapshot) => {
+        const data = [];
+        snapshot.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
+        data.sort((a,b) => b.createdAt?.toMillis() - a.createdAt?.toMillis());
+        setUserOrders(data);
+        if (data.length > 0) setBookingView('dashboard'); // Ensure dashboard view
+      });
+
+      return () => { unsubBookings(); unsubOrders(); };
+    } else {
+      setUserBookings([]);
+      setUserOrders([]);
+      setBookingView('form');
+    }
+  }, [user]);
 
   useEffect(() => {
     const handleScroll = () => setIsScrolled(window.scrollY > 50);
@@ -129,51 +190,19 @@ export default function App() {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const handleAiSuggestion = async () => {
-    if (!aiPrompt.trim()) return;
-    setIsAiLoading(true);
-    const apiKey = ""; 
-    
-    const systemPrompt = `You are a world-class culinary AI assistant for "Lumina Café". 
-    Your goal is to perfectly understand user cravings, moods, and dietary needs.
-    Based ONLY on the menu below, suggest exactly 2-4 items that exceed their expectations.
-    
-    Menu:
-    ${MENU_ITEMS.map(i => `- ID: ${i.id}, Name: ${i.name}, Category: ${i.category}, Description: ${i.desc}`).join('\n')}
-
-    Rules:
-    - If user asks for caffeine/morning: suggest Coffee.
-    - If user asks for something sweet/treat: suggest Desserts.
-    - If user is hungry/lunch/salty: suggest Breakfast or Snacks.
-    - Return ONLY a JSON array of item IDs. No text. Example: [1, 4]`;
-
-    try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: aiPrompt }] }],
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          generationConfig: { 
-            responseMimeType: "application/json",
-            temperature: 0.1 
-          }
-        })
+  const triggerSuccessExperience = (title, message) => {
+    setSuccessModal({ isOpen: true, title, message });
+    setTimeout(() => { playSuccessChime(); }, 100);
+    setTimeout(() => {
+      confetti({
+        particleCount: 150,
+        spread: 120,
+        origin: { y: 0.5 },
+        colors: ['#6F4E37', '#EFBF04', '#ADEBB3', '#FDFBD4', '#FFFFFF'],
+        zIndex: 2000,
+        disableForReducedMotion: true
       });
-      
-      const result = await response.json();
-      const textResponse = result.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-      const parsedIds = JSON.parse(textResponse);
-      
-      setAiSuggestions(parsedIds);
-      setActiveTab('AI Suggestions');
-      setFeedback("Hand-picked for your vibe... ✨");
-      setTimeout(() => setFeedback(null), 3000);
-    } catch (e) {
-      setFeedback("The AI is still brewing. Try again!");
-    } finally {
-      setIsAiLoading(false);
-    }
+    }, 800); 
   };
 
   const addToCart = (item) => {
@@ -198,18 +227,126 @@ export default function App() {
 
   const cartTotal = useMemo(() => cart.reduce((acc, item) => acc + (item.price * item.qty), 0), [cart]);
   const cartCount = useMemo(() => cart.reduce((acc, item) => acc + item.qty, 0), [cart]);
-  
   const filteredItems = useMemo(() => {
     if (activeTab === 'AI Suggestions') return MENU_ITEMS.filter(i => aiSuggestions.includes(i.id));
     return activeTab === 'All' ? MENU_ITEMS : MENU_ITEMS.filter(i => i.category === activeTab);
   }, [activeTab, aiSuggestions]);
 
-  if (isLoading) return <Loader onFinish={() => setIsLoading(false)} />;
+  // Authentication Submission
+  const handleAuth = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setIsLoading(true);
+    const form = new FormData(e.target);
+    const email = form.get('email');
+    const password = form.get('password');
+    
+    try {
+      if (authMode === 'login') {
+        await signInWithEmailAndPassword(auth, email, password);
+        setFeedback('Welcome back to Lumina.');
+      } else {
+        await createUserWithEmailAndPassword(auth, email, password);
+        setFeedback('Account beautifully created.');
+      }
+      setIsAuthModalOpen(false);
+      setTimeout(() => setFeedback(null), 3000);
+    } catch(err) {
+      setAuthError(err.message.replace('Firebase:', ''));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const requireAuth = () => {
+    if (!user) {
+      setIsAuthModalOpen(true);
+      return false;
+    }
+    return true;
+  };
+
+  // Submit actual order flow
+  const submitOrder = async (e) => {
+    e.preventDefault();
+    if(cart.length === 0) return;
+    if(!requireAuth()) return; 
+    
+    setIsLoading(true);
+    try {
+      const form = new FormData(e.target);
+      const data = {
+        userId: user.uid,
+        userEmail: user.email,
+        customer: {
+          name: form.get('name'),
+          phone: form.get('phone'),
+          address: form.get('address')
+        },
+        items: cart,
+        total: cartTotal,
+        status: 'pending', // INITIAL STATUS
+        createdAt: serverTimestamp()
+      };
+    
+      await addDoc(collection(db, 'orders'), data);
+      setIsCheckoutModalOpen(false);
+      setCart([]);
+      triggerSuccessExperience("Order Confirmed", "Your curated items are beautifully brewing.");
+      setBookingView('dashboard'); // push them to see the order tracker
+    } catch(err) {
+      console.error(err);
+      alert("Firebase Error (Order): " + err.message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleBooking = async (e) => {
+    e.preventDefault();
+    if(!requireAuth()) return;
+    
+    setIsLoading(true);
+    try {
+      const form = new FormData(e.target);
+      const data = Object.fromEntries(form.entries());
+      data.userId = user.uid;
+      data.userEmail = user.email;
+      data.type = bookingType;
+      data.createdAt = serverTimestamp();
+      
+      await addDoc(collection(db, 'bookings'), data);
+      e.target.reset();
+      triggerSuccessExperience(bookingType === 'table' ? 'Table Secured' : 'Venue Request Sent', 'We look forward to hosting you in our sanctuary.');
+      setBookingView('dashboard');
+    } catch(err) {
+      console.error(err);
+      alert("Firebase Error (Booking): " + err.message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Status Styling Logic for Realtime Sync
+  const getStatusStyle = (status) => {
+    switch(status) {
+      case 'pending': return 'bg-yellow-100 text-yellow-700';
+      case 'preparing': return 'bg-orange-100 text-orange-700';
+      case 'out_for_delivery': return 'bg-blue-100 text-blue-700';
+      case 'delivered': return 'bg-[#ADEBB3]/40 text-green-800'; // Cafe Green match
+      case 'rejected': return 'bg-red-100 text-red-700';
+      default: return 'bg-gray-100 text-gray-700';
+    }
+  };
+
+  const getStatusLabel = (status) => status?.replace(/_/g, ' ') || 'pending';
+
+  if (isLoading && user === undefined) return <Loader onFinish={() => {}} />;
 
   return (
     <div className="min-h-screen font-sans selection:bg-[#ADEBB3] selection:text-[#3E2F2F] relative w-full overflow-x-hidden" style={{ backgroundColor: COLORS.cream }}>
       
-      {/* --- NAVBAR --- */}
+      {/* NAVBAR */}
       <nav className={`fixed top-0 w-full z-50 transition-all duration-700 ${isScrolled ? 'bg-white/90 backdrop-blur-xl shadow-lg py-3' : 'bg-transparent py-4'}`}>
         <div className="max-w-7xl mx-auto px-4 md:px-6 flex items-center justify-between">
           <div className="flex items-center gap-2 group cursor-pointer" onClick={() => window.scrollTo({top:0, behavior:'smooth'})}>
@@ -218,21 +355,24 @@ export default function App() {
             </div>
             <span className="text-xl md:text-2xl font-serif font-bold text-[#3E2F2F]">Lumina</span>
           </div>
-
           <div className="hidden md:flex items-center gap-8">
-            {['Home', 'Menu', 'Book'].map(link => (
+            {['Home', 'Menu', 'Hub'].map(link => (
               <a key={link} href={`#${link.toLowerCase()}`} className="text-[#3E2F2F] font-medium hover:text-[#6F4E37] transition-all">{link}</a>
             ))}
           </div>
-
           <div className="flex items-center gap-2 md:gap-4">
             <button onClick={() => setIsCartOpen(true)} className="relative p-2 text-[#3E2F2F] hover:bg-black/5 rounded-full transition-all">
               <ShoppingBag size={22} />
-              {cartCount > 0 && (
-                <span className="absolute -top-1 -right-1 bg-[#EFBF04] text-[#3E2F2F] text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">{cartCount}</span>
-              )}
+              {cartCount > 0 && <span className="absolute -top-1 -right-1 bg-[#EFBF04] text-[#3E2F2F] text-[9px] font-bold w-4 h-4 rounded-full flex items-center justify-center">{cartCount}</span>}
             </button>
-            <button className="md:hidden p-2 text-[#3E2F2F]" onClick={() => setIsMobileMenuOpen(true)}>
+            <button 
+              onClick={() => user ? signOut(auth) : setIsAuthModalOpen(true)} 
+              className="p-2 text-[#3E2F2F] hover:bg-black/5 rounded-full transition-all flex items-center gap-2"
+              title={user ? 'Logout' : 'Login'}
+            >
+              {user ? <LogOut size={22} /> : <User size={22} />}
+            </button>
+            <button className="md:hidden p-2 text-[#3E2F2F]" onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}>
               <MenuIcon size={24} />
             </button>
             <Button variant="primary" className="hidden md:flex" onClick={() => document.getElementById('menu').scrollIntoView({behavior: 'smooth'})}>Order Now</Button>
@@ -240,17 +380,11 @@ export default function App() {
         </div>
       </nav>
 
-      {/* --- HERO --- */}
       <section id="home" className="relative min-h-[90vh] md:h-screen flex items-center pt-20 overflow-hidden">
         <div className="absolute inset-0 z-0">
             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/20 md:bg-gradient-to-r md:from-black/70 md:via-black/30 md:to-transparent z-10" />
-            <img 
-              src="https://images.unsplash.com/photo-1442512595331-e89e73853f31?auto=format&fit=crop&q=80&w=2000" 
-              alt="Café" 
-              className="w-full h-full object-cover animate-subtle-zoom"
-            />
+            <img src="https://images.unsplash.com/photo-1442512595331-e89e73853f31?auto=format&fit=crop&q=80&w=2000" alt="Café" className="w-full h-full object-cover animate-subtle-zoom" />
         </div>
-        
         <div className="relative z-10 px-6 md:px-12 lg:px-24 max-w-4xl text-white">
           <div className="inline-flex items-center gap-2 bg-white/10 backdrop-blur-md border border-white/20 px-3 py-1 rounded-full text-[10px] md:text-sm font-medium mb-6 animate-in slide-in-from-bottom-4">
              <Sparkles size={14} className="text-[#EFBF04]" /> Fine art of slow living
@@ -258,77 +392,27 @@ export default function App() {
           <h1 className="text-4xl md:text-8xl font-serif font-bold mb-4 md:mb-6 leading-tight">
             Brewing <br /><span className="text-[#EFBF04] italic">Magic</span> Daily.
           </h1>
-          <p className="text-base md:text-xl text-white/80 mb-8 md:mb-10 max-w-md">
-            Handcrafted beans and handcrafted vibes. Your sanctuary in the city.
-          </p>
+          <p className="text-base md:text-xl text-white/80 mb-8 md:mb-10 max-w-md">Handcrafted beans and handcrafted vibes. Your sanctuary in the city.</p>
           <div className="flex flex-col sm:flex-row gap-3">
-            <Button variant="primary" className="w-full sm:w-auto text-base py-4" onClick={() => document.getElementById('menu').scrollIntoView({behavior: 'smooth'})}>
-              Order Delivery
-            </Button>
+            <Button variant="primary" className="w-full sm:w-auto text-base py-4" onClick={() => document.getElementById('menu').scrollIntoView({behavior: 'smooth'})}>Order Delivery</Button>
           </div>
         </div>
       </section>
 
-      {/* --- MENU SECTION --- */}
+      {/* MENU */}
       <Section id="menu">
         <div className="text-center mb-8 md:mb-12">
           <h2 className="text-3xl md:text-6xl font-serif font-bold text-[#3E2F2F] mb-4">Our Craft Menu</h2>
           <div className="w-16 md:w-24 h-1 bg-[#6F4E37] mx-auto rounded-full" />
         </div>
-
-        {/* --- AI SEARCH BAR AREA --- */}
-        <div className="max-w-2xl mx-auto mb-10 md:mb-16 px-2">
-          <div className="relative group">
-            <div className={`absolute -inset-1 bg-gradient-to-r from-[#EFBF04] to-[#6F4E37] rounded-3xl blur opacity-20 transition-all duration-1000 ${isAiLoading ? 'animate-pulse opacity-60' : ''}`}></div>
-            <div className="relative bg-white rounded-2xl p-1.5 flex flex-row items-center shadow-xl border border-gray-100 overflow-hidden">
-              <div className="flex-1 flex items-center px-4 md:px-6">
-                <Search className="text-[#6F4E37]/30 mr-2 shrink-0" size={18} />
-                <input 
-                  type="text" 
-                  value={aiPrompt}
-                  onChange={(e) => setAiPrompt(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleAiSuggestion()}
-                  placeholder="Tell me what you're craving..." 
-                  className="w-full bg-transparent border-none outline-none text-[#3E2F2F] font-medium placeholder:text-gray-300 py-3 text-sm md:text-base"
-                />
-              </div>
-              <button 
-                onClick={handleAiSuggestion}
-                disabled={isAiLoading || !aiPrompt}
-                className={`flex items-center justify-center gap-1.5 px-3 md:px-5 py-2.5 rounded-xl bg-[#3E2F2F] text-white font-bold text-[10px] md:text-xs transition-all duration-300 active:scale-95 disabled:opacity-50 hover:bg-[#6F4E37] ${isAiLoading ? 'bg-[#EFBF04] animate-ai-pulse scale-105 shadow-[0_0_20px_rgba(239,191,4,0.4)]' : 'hover:shadow-lg'}`}
-              >
-                {isAiLoading ? (
-                  <Loader2 className="animate-spin" size={14} />
-                ) : (
-                  <>
-                    <Sparkles size={12} className="text-[#EFBF04]" />
-                    <span>AI Suggest</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* TABS */}
         <div className="flex overflow-x-auto gap-2 pb-6 no-scrollbar -mx-4 px-4 md:justify-center md:flex-wrap md:mx-0">
-          {CATEGORIES.map(cat => {
-            if (cat === 'AI Suggestions' && aiSuggestions.length === 0) return null;
-            return (
-              <button
-                key={cat}
-                onClick={() => setActiveTab(cat)}
-                className={`whitespace-nowrap px-6 py-2.5 rounded-full transition-all text-xs md:text-sm font-bold border-2 ${activeTab === cat ? 'bg-[#3E2F2F] text-white border-[#3E2F2F] shadow-lg' : 'bg-white text-[#3E2F2F] border-transparent'}`}
-              >
-                {cat}
-              </button>
-            )
-          })}
+          {CATEGORIES.map(cat => (
+             cat === 'AI Suggestions' && aiSuggestions.length === 0 ? null :
+             <button key={cat} onClick={() => setActiveTab(cat)} className={`whitespace-nowrap px-6 py-2.5 rounded-full transition-all text-xs md:text-sm font-bold border-2 ${activeTab === cat ? 'bg-[#3E2F2F] text-white border-[#3E2F2F] shadow-lg' : 'bg-white text-[#3E2F2F] border-transparent'}`}>{cat}</button>
+          ))}
         </div>
-
-        {/* Menu Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-8">
-          {filteredItems.map((item) => (
+          {filteredItems.map(item => (
             <div key={item.id} className="group bg-white rounded-3xl p-4 shadow-sm flex flex-col relative animate-in slide-in-from-bottom-4">
               <div className="w-full aspect-square bg-gray-50 rounded-2xl mb-4 overflow-hidden relative">
                 <img src={item.img} alt={item.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
@@ -340,258 +424,205 @@ export default function App() {
               </div>
               <div className="flex items-center justify-between pt-3 border-t border-gray-50">
                 <span className="text-xl font-serif font-bold text-[#6F4E37]">${item.price.toFixed(2)}</span>
-                <button onClick={() => addToCart(item)} className="bg-[#EFBF04] text-[#3E2F2F] p-2.5 rounded-xl active:bg-[#3E2F2F] transition-all transform hover:rotate-6">
-                  <Plus size={18} />
-                </button>
+                <button onClick={() => addToCart(item)} className="bg-[#EFBF04] text-[#3E2F2F] p-2.5 rounded-xl active:bg-[#3E2F2F] transition-all transform hover:rotate-6"><Plus size={18} /></button>
               </div>
-              {activeTab === 'AI Suggestions' && (
-                <div className="absolute inset-0 pointer-events-none rounded-3xl border-2 border-[#EFBF04]/30 animate-pulse-slow shadow-[inset_0_0_20px_rgba(239,191,4,0.1)]" />
-              )}
             </div>
           ))}
         </div>
       </Section>
 
-      {/* --- BOOKING SECTION (IMPROVED DIFFERENTIATION) --- */}
-      <Section id="book" className="bg-[#F9F7E8]">
+      {/* HUB / BOOKING DASHBOARD */}
+      <Section id="hub" className="bg-[#F9F7E8]">
         <div className="max-w-6xl mx-auto space-y-10 lg:space-y-0 lg:grid lg:grid-cols-5 lg:gap-16 lg:items-center">
-          
           <div className="lg:col-span-2 space-y-6 text-center lg:text-left">
-            <h2 className="text-4xl md:text-6xl font-serif font-bold text-[#3E2F2F]">Reserved for <br className="hidden lg:block" /> Excellence</h2>
+            <h2 className="text-4xl md:text-6xl font-serif font-bold text-[#3E2F2F]">My Lumina <br className="hidden lg:block" /> Hub</h2>
             <p className="text-[#6F4E37] text-sm md:text-lg max-w-sm mx-auto lg:mx-0">
-              {bookingType === 'table' 
-                ? "Choose your favorite spot for an intimate coffee or dinner experience." 
-                : "Looking for a grand stage? Book our entire venue for your special event."}
+              {bookingView === 'dashboard' ? "Track your live orders and fine dining experiences." :
+              bookingType === 'table' ? "Choose your favorite spot for an intimate coffee or dinner experience." : "Looking for a grand stage? Book our entire venue for your special event."}
             </p>
-            
-            <div className="flex flex-wrap justify-center lg:justify-start gap-3 pt-4">
-              {bookingType === 'table' ? (
-                <>
-                  <div className="flex items-center gap-2 text-[10px] md:text-xs font-bold text-[#3E2F2F] bg-white px-4 py-2 rounded-full shadow-sm border border-[#EFBF04]/20">
-                    <MapIcon size={14} className="text-[#EFBF04]" /> Choose Seating
-                  </div>
-                  <div className="flex items-center gap-2 text-[10px] md:text-xs font-bold text-[#3E2F2F] bg-white px-4 py-2 rounded-full shadow-sm border border-[#EFBF04]/20">
-                    <Clock size={14} className="text-[#EFBF04]" /> 2-Hour Slots
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="flex items-center gap-2 text-[10px] md:text-xs font-bold text-[#3E2F2F] bg-white px-4 py-2 rounded-full shadow-sm border border-[#EFBF04]/20">
-                    <Music size={14} className="text-[#EFBF04]" /> Audio Setup
-                  </div>
-                  <div className="flex items-center gap-2 text-[10px] md:text-xs font-bold text-[#3E2F2F] bg-white px-4 py-2 rounded-full shadow-sm border border-[#EFBF04]/20">
-                    <CheckCircle size={14} className="text-[#EFBF04]" /> Full Catering
-                  </div>
-                </>
-              )}
-            </div>
           </div>
 
           <div className="lg:col-span-3">
-            <div className="bg-white p-6 md:p-10 rounded-[2.5rem] shadow-2xl border border-white relative overflow-hidden min-h-[580px] flex flex-col">
-              {/* Form Toggle Switch */}
-              <div className="flex bg-[#F9F7E8] p-1.5 rounded-2xl mb-8 relative z-20">
-                <button 
-                  onClick={() => setBookingType('table')}
-                  className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-xs md:text-sm transition-all duration-500 relative z-10 ${bookingType === 'table' ? 'text-white' : 'text-[#3E2F2F]/60'}`}
-                >
-                  <Utensils size={16} /> Table
-                  {bookingType === 'table' && <div className="absolute inset-0 bg-[#3E2F2F] rounded-xl -z-10 animate-in fade-in zoom-in-95" />}
-                </button>
-                <button 
-                  onClick={() => setBookingType('restaurant')}
-                  className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-xs md:text-sm transition-all duration-500 relative z-10 ${bookingType === 'restaurant' ? 'text-white' : 'text-[#3E2F2F]/60'}`}
-                >
-                  <PartyPopper size={16} /> Full Venue
-                  {bookingType === 'restaurant' && <div className="absolute inset-0 bg-[#3E2F2F] rounded-xl -z-10 animate-in fade-in zoom-in-95" />}
-                </button>
-              </div>
-
-              {/* Form Area with slide-fade transition */}
-              <div className="flex-1 overflow-hidden relative">
-                <div 
-                  key={bookingType} 
-                  className="animate-in slide-in-from-right-10 fade-in duration-500"
-                >
-                  <div className="flex items-center gap-3 mb-6">
-                    <div className="p-3 bg-[#F9F7E8] rounded-2xl text-[#6F4E37]">
-                      {bookingType === 'table' ? <Utensils size={24} /> : <PartyPopper size={24} />}
-                    </div>
-                    <div>
-                      <h4 className="text-xl md:text-2xl font-serif font-bold text-[#3E2F2F]">
-                        {bookingType === 'table' ? 'Book a Cozy Table' : 'Request Venue Buyout'}
-                      </h4>
-                      <p className="text-[10px] uppercase tracking-widest text-[#6F4E37]/50 font-bold">
-                        {bookingType === 'table' ? 'Real-time table assignment' : 'Special events and inquiries'}
-                      </p>
+            {bookingView === 'dashboard' && (userBookings.length > 0 || userOrders.length > 0) ? (
+              
+              /* USER HUB DASHBOARD (Orders + Bookings) */
+              <div className="space-y-6 animate-in fade-in slide-in-from-right-10 duration-500">
+                
+                {/* Orders Tracker Section */}
+                {userOrders.length > 0 && (
+                  <div className="bg-white p-6 md:p-8 rounded-[2.5rem] shadow-2xl border border-white relative overflow-hidden flex flex-col">
+                    <h3 className="text-xl font-serif font-bold text-[#3E2F2F] mb-4 flex items-center gap-2"><ShoppingBag size={20}/> Live Orders Tracker</h3>
+                    <div className="overflow-x-auto no-scrollbar">
+                      <table className="w-full text-left text-sm text-gray-700">
+                         <tbody className="divide-y divide-gray-50">
+                            {userOrders.map(order => (
+                               <tr key={order.id} className="hover:bg-gray-50 transition-colors">
+                                  <td className="p-3">
+                                    <span className="font-bold text-[#3E2F2F] block">Order #{order.id.slice(-5).toUpperCase()}</span>
+                                    <span className="text-xs text-gray-400">{new Date(order.createdAt?.toDate()).toLocaleDateString() || 'Just now'}</span>
+                                  </td>
+                                  <td className="p-3 font-medium flex items-center gap-1">
+                                     <span className="text-xs text-gray-500">{order.items?.length} items</span>
+                                  </td>
+                                  <td className="p-3 font-serif font-bold text-[#6F4E37]">${order.total?.toFixed(2)}</td>
+                                  <td className="p-3 text-right">
+                                     <span className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${getStatusStyle(order.status)}`}>
+                                        {getStatusLabel(order.status)}
+                                     </span>
+                                  </td>
+                               </tr>
+                            ))}
+                         </tbody>
+                      </table>
                     </div>
                   </div>
-                  
-                  <form className="space-y-4" onSubmit={e => e.preventDefault()}>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="space-y-1">
-                         <label className="text-[10px] font-bold text-[#6F4E37] ml-2">YOUR NAME</label>
-                         <input type="text" placeholder="John Doe" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all" />
-                      </div>
-                      <div className="space-y-1">
-                         <label className="text-[10px] font-bold text-[#6F4E37] ml-2">MOBILE</label>
-                         <input type="tel" placeholder="+1 234 567 890" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all" />
-                      </div>
-                    </div>
-                    
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-[#6F4E37] ml-2">DATE</label>
-                        <div className="relative">
-                          <Calendar size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6F4E37]/40" />
-                          <input type="date" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 pl-10 text-xs outline-none transition-all" />
-                        </div>
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-bold text-[#6F4E37] ml-2">TIME</label>
-                        <div className="relative">
-                          <Clock size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6F4E37]/40" />
-                          <input type="time" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 pl-10 text-xs outline-none transition-all" />
-                        </div>
-                      </div>
-                    </div>
+                )}
 
-                    {/* DYNAMIC FIELDS START HERE */}
-                    {bookingType === 'table' ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-in slide-in-from-bottom-2">
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-[#6F4E37] ml-2">PARTY SIZE</label>
-                          <div className="relative">
-                            <Users size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6F4E37]/40" />
-                            <select className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 pl-10 text-sm outline-none transition-all appearance-none">
-                              <option>2 Persons</option>
-                              <option>3 Persons</option>
-                              <option>4 Persons</option>
-                              <option>5+ (Call us)</option>
-                            </select>
-                          </div>
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-[#6F4E37] ml-2">PREFERENCE</label>
-                          <div className="relative">
-                            <MapIcon size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6F4E37]/40" />
-                            <select className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 pl-10 text-sm outline-none transition-all appearance-none">
-                              <option>No Preference</option>
-                              <option>Window Seat</option>
-                              <option>Outdoor Patio</option>
-                              <option>Cozy Corner</option>
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-4 animate-in slide-in-from-bottom-2">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                           <div className="space-y-1">
-                              <label className="text-[10px] font-bold text-[#6F4E37] ml-2">EVENT TYPE</label>
-                              <div className="relative">
-                                <Sparkles size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6F4E37]/40" />
-                                <select className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 pl-10 text-sm outline-none transition-all appearance-none">
-                                  <option>Corporate Party</option>
-                                  <option>Wedding/Engagement</option>
-                                  <option>Birthday Bash</option>
-                                  <option>Other Event</option>
-                                </select>
-                              </div>
-                           </div>
-                           <div className="space-y-1">
-                              <label className="text-[10px] font-bold text-[#6F4E37] ml-2">DURATION</label>
-                              <div className="relative">
-                                <Clock size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6F4E37]/40" />
-                                <select className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 pl-10 text-sm outline-none transition-all appearance-none">
-                                  <option>3 Hours</option>
-                                  <option>5 Hours</option>
-                                  <option>Full Day</option>
-                                </select>
-                              </div>
-                           </div>
-                        </div>
-                        <div className="space-y-1">
-                           <label className="text-[10px] font-bold text-[#6F4E37] ml-2">REQUIREMENTS (EQUIPMENT, MUSIC, ETC.)</label>
-                           <textarea placeholder="e.g. Projector needed, specific playlist, 40 guests expected..." className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all h-24 resize-none" />
-                        </div>
-                      </div>
-                    )}
-                    {/* DYNAMIC FIELDS END */}
-                    
-                    <Button variant="primary" className="w-full py-5 font-bold text-lg shadow-xl shadow-[#EFBF04]/20 mt-4 transition-all hover:scale-[1.02]">
-                      {bookingType === 'table' ? 'Secure My Table' : 'Send Venue Inquiry'}
-                    </Button>
-                  </form>
+                {/* Bookings Tracker Section */}
+                {userBookings.length > 0 && (
+                  <div className="bg-white p-6 md:p-8 rounded-[2.5rem] shadow-2xl border border-white relative overflow-hidden flex flex-col">
+                    <h3 className="text-xl font-serif font-bold text-[#3E2F2F] mb-4 flex items-center gap-2"><CalendarCheck size={20}/> Your Reservations</h3>
+                    <div className="overflow-x-auto no-scrollbar">
+                      <table className="w-full text-left text-sm text-gray-700">
+                         <tbody className="divide-y divide-gray-50">
+                            {userBookings.map(b => (
+                               <tr key={b.id} className="hover:bg-gray-50 transition-colors">
+                                  <td className="p-3 font-bold text-[#3E2F2F] capitalize">
+                                    {b.type === 'table' ? <Utensils size={14} className="inline mr-2 text-[#EFBF04]"/> : <PartyPopper size={14} className="inline mr-2 text-[#EFBF04]"/>}
+                                    {b.type}
+                                  </td>
+                                  <td className="p-3">
+                                    <span className="block font-medium">{b.date}</span>
+                                    <span className="text-gray-400 text-xs">{b.time || b.duration}</span>
+                                  </td>
+                                  <td className="p-3 text-xs">
+                                    {b.type === 'table' ? `${b.partySize} · ${b.preference}` : `${b.eventType}`}
+                                  </td>
+                                  <td className="p-3 text-right">
+                                     <span className="bg-[#ADEBB3]/30 text-green-700 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider">Confirmed</span>
+                                  </td>
+                               </tr>
+                            ))}
+                         </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <Button variant="secondary" className="w-full font-bold shadow-sm py-4 border-[#3E2F2F]/10 hover:border-[#3E2F2F] hover:bg-transparent hover:text-[#3E2F2F]" onClick={() => setBookingView('form')}>
+                    + Secure a New Table
+                  </Button>
                 </div>
               </div>
 
-              {/* Decorative elements */}
-              <div className="absolute -bottom-20 -right-20 w-64 h-64 bg-[#EFBF04]/10 rounded-full blur-3xl pointer-events-none" />
-              <div className="absolute -top-10 -left-10 w-32 h-32 bg-[#6F4E37]/5 rounded-full blur-xl pointer-events-none" />
-            </div>
+            ) : (
+              
+              /* NEW BOOKING FORM */
+              <div className="bg-white p-6 md:p-10 rounded-[2.5rem] shadow-2xl border border-white relative overflow-hidden min-h-[580px] flex flex-col animate-in fade-in slide-in-from-left-10 duration-500">
+                {(userBookings.length > 0 || userOrders.length > 0) && (
+                  <button onClick={() => setBookingView('dashboard')} className="absolute top-6 left-6 text-xs font-bold text-gray-400 hover:text-[#3E2F2F] transition-all">
+                    ← Back to Dashboard
+                  </button>
+                )}
+                <div className={`flex bg-[#F9F7E8] p-1.5 rounded-2xl mb-8 relative z-20 ${ (userBookings.length > 0 || userOrders.length > 0) ? 'mt-8' : ''}`}>
+                  <button onClick={() => setBookingType('table')} className={`flex-1 flex py-3 rounded-xl justify-center font-bold text-sm transition-all ${bookingType==='table'?'bg-[#3E2F2F] text-white':'text-gray-400'}`}>Table</button>
+                  <button onClick={() => setBookingType('restaurant')} className={`flex-1 flex py-3 rounded-xl justify-center font-bold text-sm transition-all ${bookingType==='restaurant'?'bg-[#3E2F2F] text-white':'text-gray-400'}`}>Full Venue</button>
+                </div>
+                
+                <div className="flex-1 overflow-hidden relative">
+                  <div key={bookingType} className="animate-in slide-in-from-right-10 fade-in duration-500">
+                    <form className="space-y-4" onSubmit={handleBooking}>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1">
+                           <label className="text-[10px] font-bold text-[#6F4E37] ml-2">YOUR NAME</label>
+                           <input name="name" required type="text" placeholder="John Doe" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all" />
+                        </div>
+                        <div className="space-y-1">
+                           <label className="text-[10px] font-bold text-[#6F4E37] ml-2">MOBILE</label>
+                           <input name="phone" required type="tel" placeholder="+1 234 567 890" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all" />
+                        </div>
+                      </div>
+                      
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-[#6F4E37] ml-2">DATE</label>
+                          <input name="date" required type="date" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-xs outline-none transition-all" />
+                        </div>
+                        <div className="space-y-1">
+                           {bookingType === 'table' ? (
+                            <>
+                              <label className="text-[10px] font-bold text-[#6F4E37] ml-2">TIME</label>
+                              <input name="time" required type="time" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-xs outline-none transition-all" />
+                            </>
+                           ) : (
+                            <>
+                              <label className="text-[10px] font-bold text-[#6F4E37] ml-2">DURATION</label>
+                              <select name="duration" required className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-xs outline-none transition-all">
+                                <option>3 Hours</option>
+                                <option>5 Hours</option>
+                                <option>Full Day</option>
+                              </select>
+                            </>
+                           )}
+                        </div>
+                      </div>
+
+                      {bookingType === 'table' ? (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold text-[#6F4E37] ml-2">PARTY SIZE</label>
+                            <select name="partySize" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all">
+                              <option>2 Persons</option>
+                              <option>3 Persons</option>
+                              <option>4 Persons</option>
+                              <option>5+ Persons</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold text-[#6F4E37] ml-2">PREFERENCE</label>
+                            <select name="preference" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all">
+                              <option>No Preference</option>
+                              <option>Window Seat</option>
+                              <option>Outdoor Patio</option>
+                            </select>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold text-[#6F4E37] ml-2">EVENT TYPE</label>
+                            <select name="eventType" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all">
+                              <option>Corporate Party</option>
+                              <option>Wedding/Engagement</option>
+                              <option>Birthday Bash</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1">
+                             <label className="text-[10px] font-bold text-[#6F4E37] ml-2">REQUIREMENTS</label>
+                             <textarea name="requirements" placeholder="e.g. Projector needed..." className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-2xl p-4 text-sm outline-none transition-all h-24 resize-none" />
+                          </div>
+                        </div>
+                      )}
+                      <Button type="submit" variant="primary" className="w-full py-5 font-bold text-lg shadow-xl mt-4">
+                        {bookingType === 'table' ? 'Secure My Table' : 'Send Venue Inquiry'}
+                      </Button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </Section>
 
-      {/* --- FOOTER --- */}
       <footer className="bg-[#3E2F2F] text-white py-16 px-6 relative overflow-hidden">
-         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-12 relative z-10">
-            <div className="col-span-1 md:col-span-2 space-y-6">
-               <div className="flex items-center gap-2">
-                  <div className="w-10 h-10 bg-[#EFBF04] rounded-xl flex items-center justify-center text-[#3E2F2F]">
-                    <Coffee size={24} />
-                  </div>
-                  <span className="text-3xl font-serif font-bold">Lumina</span>
-               </div>
-               <p className="text-white/50 max-w-sm text-sm leading-relaxed">
-                 Crafting moments and brewing perfection since 2010. Join us for a cup of excellence in the heart of the city.
-               </p>
-               <div className="flex gap-4">
-                  {[MapPin, Phone, Clock].map((Icon, idx) => (
-                    <div key={idx} className="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center hover:bg-[#EFBF04] hover:text-[#3E2F2F] transition-all cursor-pointer">
-                      <Icon size={18} />
-                    </div>
-                  ))}
-               </div>
-            </div>
-
-            <div className="space-y-6">
-               <h4 className="font-serif font-bold text-xl text-[#EFBF04]">Opening Hours</h4>
-               <ul className="text-sm space-y-3 text-white/60">
-                  <li className="flex justify-between"><span>Mon — Thu</span> <span>07:00 - 21:00</span></li>
-                  <li className="flex justify-between font-bold text-white"><span>Fri — Sat</span> <span>07:00 - 23:00</span></li>
-                  <li className="flex justify-between"><span>Sunday</span> <span>09:00 - 20:00</span></li>
-               </ul>
-            </div>
-
-            <div className="space-y-6">
-               <h4 className="font-serif font-bold text-xl text-[#EFBF04]">Visit Us</h4>
-               <p className="text-sm text-white/60 leading-relaxed">
-                 123 Serenity Lane, <br />
-                 West End Garden District, <br />
-                 Brookfield, BK 5432
-               </p>
-               <Button variant="ghost" className="p-0 text-[#EFBF04] hover:text-white flex items-center gap-2">
-                 Get Directions <ArrowRight size={16} />
-               </Button>
-            </div>
+         <div className="max-w-7xl mx-auto flex justify-center items-center">
+            <p className="text-[10px] text-white/20 uppercase font-bold tracking-[0.2em]">&copy; {new Date().getFullYear()} Lumina Café. All Rights Reserved.</p>
          </div>
-
-         <div className="max-w-7xl mx-auto mt-16 pt-8 border-t border-white/5 flex flex-col md:flex-row justify-between items-center gap-4">
-            <p className="text-[10px] text-white/20 uppercase font-bold tracking-[0.2em]">
-              &copy; {new Date().getFullYear()} Lumina Café Culture. All Rights Reserved.
-            </p>
-            <div className="flex gap-8 text-[10px] text-white/20 uppercase font-bold tracking-widest">
-               <a href="#" className="hover:text-[#EFBF04]">Privacy</a>
-               <a href="#" className="hover:text-[#EFBF04]">Terms</a>
-            </div>
-         </div>
-
-         <div className="absolute top-0 right-0 w-96 h-96 bg-[#6F4E37]/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2" />
       </footer>
 
-      {/* --- CART PANEL --- */}
+      {/* REFINED CART PANEL (NO DELIVERY FORM IN SIDEBAR) */}
       {isCartOpen && (
         <div className="fixed inset-0 z-[100] flex justify-end">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setIsCartOpen(false)} />
@@ -606,9 +637,7 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
               {cart.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center space-y-4">
-                  <div className="w-20 h-20 bg-gray-50 rounded-full flex items-center justify-center text-gray-200">
-                    <ShoppingBag size={40} />
-                  </div>
+                  <div className="w-20 h-20 bg-gray-50 rounded-full flex items-center justify-center text-gray-200"><ShoppingBag size={40} /></div>
                   <p className="text-gray-400 italic font-serif">Your coffee bag is feeling light...</p>
                   <Button variant="secondary" onClick={() => setIsCartOpen(false)}>Start Shopping</Button>
                 </div>
@@ -620,9 +649,9 @@ export default function App() {
                       <h4 className="font-bold text-sm text-[#3E2F2F]">{item.name}</h4>
                       <p className="text-xs text-[#6F4E37] font-bold mb-2">${item.price.toFixed(2)}</p>
                       <div className="flex items-center gap-3">
-                        <button onClick={() => updateQty(item.id, -1)} className="w-6 h-6 rounded-md bg-white border border-gray-100 flex items-center justify-center text-[#3E2F2F]"><Minus size={12}/></button>
+                        <button onClick={() => updateQty(item.id, -1)} className="w-6 h-6 rounded-md bg-white flex items-center justify-center text-[#3E2F2F]"><Minus size={12}/></button>
                         <span className="text-sm font-bold w-4 text-center">{item.qty}</span>
-                        <button onClick={() => updateQty(item.id, 1)} className="w-6 h-6 rounded-md bg-white border border-gray-100 flex items-center justify-center text-[#3E2F2F]"><Plus size={12}/></button>
+                        <button onClick={() => updateQty(item.id, 1)} className="w-6 h-6 rounded-md bg-white flex items-center justify-center text-[#3E2F2F]"><Plus size={12}/></button>
                       </div>
                     </div>
                     <div className="text-right font-serif font-bold text-[#3E2F2F]">
@@ -633,56 +662,129 @@ export default function App() {
               )}
             </div>
             {cart.length > 0 && (
-              <div className="p-6 bg-white border-t space-y-4 shadow-[0_-10px_40px_rgba(0,0,0,0.05)]">
-                <div className="flex justify-between items-center text-lg font-serif font-bold">
+              <div className="p-6 bg-white border-t border-gray-100 shadow-[0_-10px_40px_rgba(0,0,0,0.05)]">
+                <div className="flex justify-between items-center text-2xl font-serif font-bold mb-6">
                   <span>Total Amount</span>
                   <span className="text-[#6F4E37]">${cartTotal.toFixed(2)}</span>
                 </div>
-                <Button variant="primary" className="w-full py-4 text-lg font-bold">Proceed to Checkout</Button>
+                <Button 
+                  onClick={() => { 
+                    if(!requireAuth()) return; 
+                    setIsCartOpen(false); 
+                    setIsCheckoutModalOpen(true); 
+                  }} 
+                  variant="primary" 
+                  className="w-full py-5 text-lg font-bold"
+                >
+                  Proceed to Checkout <ArrowRight size={20}/>
+                </Button>
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* TOAST */}
-      {feedback && (
-        <div className="fixed bottom-6 left-4 right-4 md:left-auto md:right-10 md:w-80 z-[200] bg-white border-2 border-[#3E2F2F] px-6 py-4 rounded-2xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-10">
-          <div className="w-8 h-8 bg-[#ADEBB3] rounded-full flex items-center justify-center text-[#3E2F2F]">
-            <CheckCircle size={18} />
+      {/* NEW STANDALONE CHECKOUT MODAL */}
+      {isCheckoutModalOpen && (
+        <div className="fixed inset-0 z-[1500] flex items-center justify-center px-4 overflow-hidden">
+          <div className="absolute inset-0 bg-[#3E2F2F]/40 backdrop-blur-sm transition-opacity duration-500" onClick={() => setIsCheckoutModalOpen(false)} />
+          
+          <div className="relative bg-white border border-[#EFBF04]/20 rounded-[2.5rem] p-10 md:p-14 max-w-md w-full shadow-2xl animate-in slide-in-from-bottom-12 fade-in duration-500">
+            <button onClick={() => setIsCheckoutModalOpen(false)} className="absolute top-6 right-6 p-2 rounded-full hover:bg-gray-100 text-gray-500 transition-all">
+              <X size={20} />
+            </button>
+            
+            <div className="w-14 h-14 bg-[#FDFBD4] rounded-full flex items-center justify-center mb-6 shadow-sm border border-[#EFBF04]/50">
+               <MapPin size={24} className="text-[#3E2F2F]" />
+            </div>
+            
+            <h2 className="text-3xl font-serif font-bold text-[#3E2F2F] mb-1">Delivery Details</h2>
+            <p className="text-sm text-[#6F4E37] mb-8">Where should we bring your magic?</p>
+            
+            <form onSubmit={submitOrder} className="space-y-4">
+              <div className="space-y-1">
+                 <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider ml-2">Name</label>
+                 <input name="name" required placeholder="John Doe" defaultValue={user?.displayName || ''} className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-xl p-4 text-sm outline-none transition-all" />
+              </div>
+              <div className="space-y-1">
+                 <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider ml-2">Phone</label>
+                 <input name="phone" required placeholder="+1 234 567 890" className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-xl p-4 text-sm outline-none transition-all" />
+              </div>
+              <div className="space-y-1">
+                 <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider ml-2">Address</label>
+                 <textarea name="address" required rows="3" placeholder="Apt 123, Coffee Street..." className="w-full bg-gray-50 border-2 border-transparent focus:border-[#EFBF04] focus:bg-white rounded-xl p-4 text-sm outline-none transition-all resize-none" />
+              </div>
+              
+              <Button type="submit" variant="primary" className="w-full py-4 text-lg font-bold shadow-lg shadow-[#EFBF04]/20 mt-4">
+                Confirm Purchase · ${cartTotal.toFixed(2)}
+              </Button>
+            </form>
           </div>
-          <span className="text-xs font-bold text-[#3E2F2F]">{feedback}</span>
         </div>
       )}
 
+      {/* AUTHENTICATION MODAL */}
+      {isAuthModalOpen && (
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center px-4 overflow-hidden">
+          <div className="absolute inset-0 bg-[#3E2F2F]/40 backdrop-blur-sm transition-opacity duration-500" onClick={() => setIsAuthModalOpen(false)} />
+          
+          <div className="relative bg-[#FDFBD4] border-2 border-white rounded-[2.5rem] p-10 md:p-14 max-w-sm w-full text-center shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] animate-in slide-in-from-bottom-12 fade-in duration-500">
+            <button onClick={() => setIsAuthModalOpen(false)} className="absolute top-6 right-6 p-2 rounded-full hover:bg-white/50 text-[#3E2F2F] transition-all"><X size={20} /></button>
+            <div className="w-14 h-14 bg-white rounded-full flex items-center justify-center mx-auto mb-6 shadow-sm border border-[#EFBF04]/20">
+               {authMode === 'login' ? <Lock size={24} className="text-[#EFBF04]" /> : <User size={24} className="text-[#EFBF04]" />}
+            </div>
+            <h2 className="text-3xl font-serif font-bold text-[#3E2F2F] mb-2">{authMode === 'login' ? 'Welcome Back.' : 'Join Lumina.'}</h2>
+            <p className="text-xs text-[#6F4E37] mb-8 uppercase tracking-wider font-bold">Secure your sanctuary</p>
+            <form onSubmit={handleAuth} className="space-y-4">
+              <div className="relative">
+                <Mail size={16} className="absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400" />
+                <input name="email" type="email" required placeholder="Email address" className="w-full bg-white pl-12 pr-4 py-4 rounded-xl text-sm outline-none focus:border-[#EFBF04] border-2 border-transparent transition-all shadow-sm" />
+              </div>
+              <div className="relative">
+                <Lock size={16} className="absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400" />
+                <input name="password" type="password" required placeholder="Password" minLength="6" className="w-full bg-white pl-12 pr-4 py-4 rounded-xl text-sm outline-none focus:border-[#EFBF04] border-2 border-transparent transition-all shadow-sm" />
+              </div>
+              {authError && <p className="text-[10px] text-red-500 font-bold bg-white/50 p-2 rounded-lg">{authError}</p>}
+              <Button type="submit" variant="primary" className="w-full py-4 shadow-xl mt-4">{authMode === 'login' ? 'Sign In' : 'Create Account'}</Button>
+            </form>
+            <div className="mt-6 pt-6 border-t border-[#3E2F2F]/10">
+               <button onClick={() => setAuthMode(authMode === 'login' ? 'signup' : 'login')} className="text-xs font-bold text-[#6F4E37] hover:text-[#3E2F2F] transition-all underline decoration-1 underline-offset-4">
+                 {authMode === 'login' ? 'First time here? Create an account' : 'Already brewing with us? Sign in'}
+               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AESTHETIC SUCCESS MODAL */}
+      {successModal.isOpen && (
+        <div className="fixed inset-0 z-[2500] flex items-center justify-center px-4 overflow-hidden">
+          <div className="absolute inset-0 bg-black/10 transition-opacity duration-1000" onClick={() => setSuccessModal({isOpen:false})} />
+          <div className="relative bg-white border border-[#3E2F2F]/10 rounded-3xl p-10 md:p-14 max-w-md w-full text-center shadow-[0_20px_60px_-15px_rgba(111,78,55,0.15)] animate-in slide-in-from-bottom-12 fade-in duration-1000">
+            <div className="absolute -top-6 left-1/2 transform -translate-x-1/2 bg-white p-3 rounded-full border border-[#3E2F2F]/5 shadow-sm">
+              <Sparkles size={24} className="text-[#EFBF04]" />
+            </div>
+            <div className="relative z-10 pt-4">
+              <p className="text-[10px] font-bold text-[#EFBF04] uppercase tracking-[0.3em] mb-4">Lumina Café</p>
+              <h2 className="text-3xl md:text-4xl font-serif font-extrabold text-[#3E2F2F] leading-snug mb-3">{successModal.title}</h2>
+              <p className="text-sm text-[#6F4E37] max-w-xs mx-auto mb-8">{successModal.message}</p>
+              <div className="w-16 h-[2px] bg-[#EFBF04]/40 mx-auto mb-8" />
+              <button onClick={() => setSuccessModal({isOpen:false})} className="group flex items-center justify-center gap-2 mx-auto w-10 h-10 bg-gray-50 hover:bg-[#3E2F2F] rounded-full transition-all duration-300">
+                <X size={16} className="text-gray-400 group-hover:text-white transition-colors" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Inter:wght@400;500;700;800&display=swap');
         body { font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent; scroll-behavior: smooth; }
         .font-serif { font-family: 'Playfair Display', serif; }
         .no-scrollbar::-webkit-scrollbar { display: none; }
-        
-        @keyframes aiPulse {
-          0% { box-shadow: 0 0 0 0 rgba(239, 191, 4, 0.4); transform: scale(1.05); }
-          70% { box-shadow: 0 0 0 10px rgba(239, 191, 4, 0); transform: scale(1.08); }
-          100% { box-shadow: 0 0 0 0 rgba(239, 191, 4, 0); transform: scale(1.05); }
-        }
-        .animate-ai-pulse { animation: aiPulse 1.2s infinite ease-out; }
-
-        @keyframes pulseSlow {
-          0%, 100% { opacity: 0.3; }
-          50% { opacity: 0.8; }
-        }
-        .animate-pulse-slow { animation: pulseSlow 3s infinite ease-in-out; }
-
-        @keyframes fadeIn { 
-          from { opacity: 0; transform: translateY(20px); } 
-          to { opacity: 1; transform: translateY(0); } 
-        }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
         .animate-in { animation: fadeIn 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-        
-        @keyframes subtle-zoom { from { transform: scale(1); } to { transform: scale(1.1); } }
-        .animate-subtle-zoom { animation: subtle-zoom 20s infinite alternate; }
-
+        @keyframes slideInUp12 { from { opacity: 0; transform: translateY(3rem); } to { opacity: 1; transform: translateY(0); } }
+        .slide-in-from-bottom-12 { animation: slideInUp12 1s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
         @keyframes loading-bar { 0% { width: 0%; } 100% { width: 100%; } }
         .animate-loading-bar { animation: loading-bar 2.5s ease-in-out forwards; }
       `}</style>
