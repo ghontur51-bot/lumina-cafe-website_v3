@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { collection, onSnapshot, updateDoc, doc, deleteDoc } from 'firebase/firestore';
+import { collection, onSnapshot, updateDoc, doc, deleteDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase';
 import { 
   LayoutDashboard, 
@@ -16,8 +16,9 @@ import {
   Check
 } from 'lucide-react';
 
-const ADMIN_PASSWORD = '74391';
-const ADMIN_SESSION_KEY = 'luminaAdminUnlocked';
+const ADMIN_PASSWORD = '7112232';
+const ADMIN_SESSION_KEY = 'luminaAdminUnlockedV2';
+const voiceAgentSettingsRef = doc(db, 'settings', 'voiceAgent');
 
 export default function AdminDashboard() {
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(() => sessionStorage.getItem(ADMIN_SESSION_KEY) === 'true');
@@ -27,6 +28,8 @@ export default function AdminDashboard() {
   const [orders, setOrders] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [voiceAgentEnabled, setVoiceAgentEnabled] = useState(false);
+  const [voiceAgentSaving, setVoiceAgentSaving] = useState(false);
 
   useEffect(() => {
     if (!isAdminUnlocked) return;
@@ -55,9 +58,16 @@ export default function AdminDashboard() {
       setLoading(false);
     });
 
+    const unsubVoiceAgent = onSnapshot(voiceAgentSettingsRef, (snapshot) => {
+      setVoiceAgentEnabled(Boolean(snapshot.data()?.enabled));
+    }, (error) => {
+      alert("Admin Dashboard Firebase Error (Voice Agent): " + error.message);
+    });
+
     return () => {
       unsubOrders();
       unsubBookings();
+      unsubVoiceAgent();
     };
   }, [isAdminUnlocked]);
 
@@ -85,6 +95,35 @@ export default function AdminDashboard() {
     }
   };
 
+  const toggleVoiceAgent = async () => {
+    const nextEnabled = !voiceAgentEnabled;
+    setVoiceAgentSaving(true);
+
+    try {
+      await setDoc(voiceAgentSettingsRef, {
+        enabled: nextEnabled,
+        provider: 'retell',
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+    } catch (err) {
+      alert("Error updating voice agent: " + err.message);
+    } finally {
+      setVoiceAgentSaving(false);
+    }
+  };
+
+  const updateBookingStatus = async (id, newStatus) => {
+    try {
+      await updateDoc(doc(db, 'bookings', id), {
+        status: newStatus,
+        statusUpdatedAt: serverTimestamp(),
+        confirmationSource: 'admin'
+      });
+    } catch (err) {
+      alert("Error updating booking: " + err.message);
+    }
+  };
+
   const deleteOrder = async (id) => {
     if (window.confirm('Delete this order record permanently?')) {
       await deleteDoc(doc(db, 'orders', id));
@@ -103,6 +142,9 @@ export default function AdminDashboard() {
   const getStatusConfig = (status) => {
     switch(status) {
       case 'pending': return { color: 'border-yellow-400', label: 'Pending', bg: 'bg-yellow-50' };
+      case 'confirmed': return { color: 'border-green-400', label: 'Confirmed', bg: 'bg-green-50' };
+      case 'calling': return { color: 'border-blue-400', label: 'Calling', bg: 'bg-blue-50' };
+      case 'call_failed': return { color: 'border-red-400', label: 'Call Failed', bg: 'bg-red-50' };
       case 'preparing': return { color: 'border-orange-400', label: 'Preparing', bg: 'bg-orange-50' };
       case 'out_for_delivery': return { color: 'border-blue-400', label: 'Out for Delivery', bg: 'bg-blue-50' };
       case 'delivered': return { color: 'border-green-400', label: 'Delivered', bg: 'bg-green-50' };
@@ -174,12 +216,33 @@ export default function AdminDashboard() {
             <h2 className="text-3xl font-bold text-gray-900 capitalize">{activeTab} Dashboard</h2>
             <p className="text-sm text-gray-500 mt-1">Real-time sync with customers</p>
           </div>
-          {activeTab === 'orders' && (
-            <div className="bg-white px-6 py-4 rounded-2xl shadow-sm border border-gray-100 text-right">
-              <p className="text-xs text-gray-400 font-bold tracking-wider uppercase">Total Revenue</p>
-              <p className="text-2xl font-serif font-bold text-[#6F4E37]">${totalRevenue.toFixed(2)}</p>
+          <div className="flex items-center gap-4">
+            {activeTab === 'orders' && (
+              <div className="bg-white px-6 py-4 rounded-2xl shadow-sm border border-gray-100 text-right">
+                <p className="text-xs text-gray-400 font-bold tracking-wider uppercase">Total Revenue</p>
+                <p className="text-2xl font-serif font-bold text-[#6F4E37]">${totalRevenue.toFixed(2)}</p>
+              </div>
+            )}
+            <div className="bg-white px-5 py-4 rounded-2xl shadow-sm border border-gray-100 min-w-64">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-xs text-gray-400 font-bold tracking-wider uppercase">Voice Agent</p>
+                  <p className={`text-sm font-bold ${voiceAgentEnabled ? 'text-green-600' : 'text-gray-400'}`}>
+                    {voiceAgentEnabled ? 'On for new bookings' : 'Off, manual only'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleVoiceAgent}
+                  disabled={voiceAgentSaving}
+                  className={`relative h-8 w-14 rounded-full transition-all ${voiceAgentEnabled ? 'bg-green-500' : 'bg-gray-300'} ${voiceAgentSaving ? 'opacity-60 cursor-not-allowed' : 'hover:shadow-md'}`}
+                  aria-label="Toggle voice agent"
+                >
+                  <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${voiceAgentEnabled ? 'left-7' : 'left-1'}`} />
+                </button>
+              </div>
             </div>
-          )}
+          </div>
         </div>
 
         {loading ? (
@@ -269,39 +332,76 @@ export default function AdminDashboard() {
           </div>
         ) : (
           <div className="grid md:grid-cols-2 gap-6">
-            {bookings.length === 0 ? <p className="text-gray-400">No bookings yet.</p> : bookings.map(booking => (
-              <div key={booking.id} className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100 relative hover:shadow-md transition-shadow">
-                <div className="absolute top-4 right-4 text-[9px] font-bold px-3 py-1 bg-[#FDFBD4] text-[#6F4E37] rounded-full uppercase tracking-widest border border-[#EFBF04]/20">
-                  {booking.type}
+            {bookings.length === 0 ? <p className="text-gray-400">No bookings yet.</p> : bookings.map(booking => {
+              const statusInfo = getStatusConfig(booking.status || 'pending');
+
+              return (
+                <div key={booking.id} className={`bg-white rounded-2xl p-6 shadow-sm border-l-[6px] relative hover:shadow-md transition-shadow ${statusInfo.color}`}>
+                  <div className="absolute top-4 right-4 text-[9px] font-bold px-3 py-1 bg-[#FDFBD4] text-[#6F4E37] rounded-full uppercase tracking-widest border border-[#EFBF04]/20">
+                    {booking.type}
+                  </div>
+                  <div className="flex items-center gap-3 pr-24">
+                    <h3 className="font-bold text-xl text-[#3E2F2F]">{booking.name}</h3>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-tighter ${statusInfo.bg} ${statusInfo.color.replace('border', 'text')}`}>
+                      {statusInfo.label}
+                    </span>
+                  </div>
+                  <p className="text-sm text-gray-500 mb-4 mt-1 font-medium flex items-center gap-2"><Phone size={14} className="text-[#EFBF04]"/> {booking.phone}</p>
+
+                  <div className="space-y-2 text-sm text-gray-700 bg-gray-50 p-4 rounded-xl border border-gray-100">
+                    <p className="flex justify-between"><strong>Date:</strong> <span>{booking.date} at {booking.time || booking.duration}</span></p>
+
+                    {booking.type === 'table' ? (
+                       <>
+                         <p className="flex justify-between"><strong>Party Size:</strong> <span>{booking.partySize}</span></p>
+                         <p className="flex justify-between"><strong>Preference:</strong> <span>{booking.preference}</span></p>
+                       </>
+                    ) : (
+                       <div className="pt-2 border-t border-gray-200 mt-2">
+                         <p className="flex justify-between"><strong>Event:</strong> <span>{booking.eventType}</span></p>
+                         <p className="flex flex-col gap-1 mt-2">
+                          <strong className="text-[10px] uppercase text-gray-400">Special Notes:</strong>
+                          <span className="text-xs bg-white p-2 rounded-lg border border-gray-100 italic">{booking.requirements || 'No special requests.'}</span>
+                         </p>
+                       </div>
+                    )}
+                    <p className="text-[10px] text-gray-300 mt-2">User: {booking.userEmail}</p>
+                    {booking.callStatus && (
+                      <p className="text-[10px] text-gray-400">
+                        Voice agent: {booking.callStatus.replace(/_/g, ' ')}
+                        {booking.retellCallId ? ` · ${booking.retellCallId.slice(-6).toUpperCase()}` : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex justify-between items-center mt-4 gap-3">
+                    <button onClick={() => deleteBooking(booking.id)} className="p-2 text-gray-300 hover:text-red-400 transition-colors text-sm flex items-center gap-1"><Trash2 size={16} /> Remove</button>
+                    <div className="flex gap-2">
+                      {(booking.status || 'pending') === 'pending' && (
+                        <>
+                          <button onClick={() => updateBookingStatus(booking.id, 'rejected')} className="flex items-center gap-2 px-4 py-2 border-2 border-red-100 text-red-500 rounded-xl font-bold text-xs hover:bg-red-50 transition-all">
+                            <XCircle size={14} /> Reject
+                          </button>
+                          <button onClick={() => updateBookingStatus(booking.id, 'confirmed')} className="flex items-center gap-2 px-5 py-2 bg-green-500 text-white rounded-xl font-bold text-xs shadow-lg shadow-green-500/20 hover:scale-105 active:scale-95 transition-all">
+                            <CheckCircle size={14} /> Confirm
+                          </button>
+                        </>
+                      )}
+                      {booking.status === 'confirmed' && (
+                        <span className="flex items-center gap-1 text-green-600 font-bold text-xs px-4 py-2 bg-green-50 rounded-xl border border-green-100">
+                          <Check size={14} /> Booking Confirmed
+                        </span>
+                      )}
+                      {booking.status === 'rejected' && (
+                        <span className="flex items-center gap-1 text-red-600 font-bold text-xs px-4 py-2 bg-red-50 rounded-xl border border-red-100">
+                          <XCircle size={14} /> Booking Rejected
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <h3 className="font-bold text-xl mb-1 text-[#3E2F2F]">{booking.name}</h3>
-                <p className="text-sm text-gray-500 mb-4 font-medium flex items-center gap-2"><Phone size={14} className="text-[#EFBF04]"/> {booking.phone}</p>
-                
-                <div className="space-y-2 text-sm text-gray-700 bg-gray-50 p-4 rounded-xl border border-gray-100">
-                  <p className="flex justify-between"><strong>Date:</strong> <span>{booking.date} at {booking.time || booking.duration}</span></p>
-                  
-                  {booking.type === 'table' ? (
-                     <>
-                       <p className="flex justify-between"><strong>Party Size:</strong> <span>{booking.partySize}</span></p>
-                       <p className="flex justify-between"><strong>Preference:</strong> <span>{booking.preference}</span></p>
-                     </>
-                  ) : (
-                     <div className="pt-2 border-t border-gray-200 mt-2">
-                       <p className="flex justify-between"><strong>Event:</strong> <span>{booking.eventType}</span></p>
-                       <p className="flex flex-col gap-1 mt-2">
-                        <strong className="text-[10px] uppercase text-gray-400">Special Notes:</strong> 
-                        <span className="text-xs bg-white p-2 rounded-lg border border-gray-100 italic">{booking.requirements || 'No special requests.'}</span>
-                       </p>
-                     </div>
-                  )}
-                  <p className="text-[10px] text-gray-300 mt-2">User: {booking.userEmail}</p>
-                </div>
-                
-                <div className="flex justify-end mt-4">
-                  <button onClick={() => deleteBooking(booking.id)} className="p-2 text-gray-300 hover:text-red-400 transition-colors text-sm flex items-center gap-1"><Trash2 size={16} /> Remove</button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </main>

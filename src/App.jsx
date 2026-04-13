@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { collection, addDoc, serverTimestamp, query, where, onSnapshot } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDoc, doc } from 'firebase/firestore';
 import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import { db, auth } from './firebase';
 import confetti from 'canvas-confetti';
@@ -133,6 +133,8 @@ export default function App() {
   const [userOrders, setUserOrders] = useState([]);
   const [bookingView, setBookingView] = useState('dashboard'); // 'dashboard' or 'form'
   const [successModal, setSuccessModal] = useState({ isOpen: false, title: '', message: '' });
+  const [voiceAgentEnabled, setVoiceAgentEnabled] = useState(false);
+  const bookingStatusSeenRef = useRef(new Map());
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
@@ -154,6 +156,16 @@ export default function App() {
     }
   }, [user]);
 
+  useEffect(() => {
+    const unsubscribe = onSnapshot(doc(db, 'settings', 'voiceAgent'), (snapshot) => {
+      setVoiceAgentEnabled(Boolean(snapshot.data()?.enabled));
+    }, (error) => {
+      console.error('Voice agent setting sync failed:', error);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
   // Sync Bookings & Orders when User Logs in
   useEffect(() => {
     if (user) {
@@ -164,6 +176,25 @@ export default function App() {
         const data = [];
         snapshot.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
         data.sort((a,b) => b.createdAt?.toMillis() - a.createdAt?.toMillis());
+        data.forEach((booking) => {
+          const previousStatus = bookingStatusSeenRef.current.get(booking.id);
+          const nextStatus = booking.status || 'pending';
+
+          if (previousStatus && previousStatus !== nextStatus) {
+            if (nextStatus === 'confirmed') {
+              triggerSuccessExperience('Booking Confirmed', 'Your Lumina reservation is ready for you.');
+            }
+            if (nextStatus === 'rejected') {
+              setSuccessModal({
+                isOpen: true,
+                title: 'Booking Failed',
+                message: 'We could not confirm this reservation. Please try another time or contact Lumina.'
+              });
+            }
+          }
+
+          bookingStatusSeenRef.current.set(booking.id, nextStatus);
+        });
         setUserBookings(data);
         if (data.length > 0) setBookingView('dashboard');
       });
@@ -313,11 +344,57 @@ export default function App() {
       data.userId = user.uid;
       data.userEmail = user.email;
       data.type = bookingType;
+      data.status = 'pending';
+      data.confirmationSource = voiceAgentEnabled ? 'voice_agent' : 'manual_admin';
+      data.voiceAgentEnabledAtSubmission = voiceAgentEnabled;
+      data.callStatus = voiceAgentEnabled ? 'queued' : 'disabled';
       data.createdAt = serverTimestamp();
       
-      await addDoc(collection(db, 'bookings'), data);
+      const bookingRef = await addDoc(collection(db, 'bookings'), data);
+
+      if (voiceAgentEnabled) {
+        try {
+          await updateDoc(bookingRef, {
+            callStatus: 'triggering',
+            callTriggeredAt: serverTimestamp()
+          });
+
+          const response = await fetch('/api/trigger-voice-agent', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              bookingId: bookingRef.id,
+              booking: data
+            })
+          });
+
+          const result = await response.json().catch(() => ({}));
+
+          if (!response.ok) {
+            throw new Error(result.error || 'Voice agent trigger failed.');
+          }
+
+          await updateDoc(bookingRef, {
+            callStatus: result.call_status || 'registered',
+            retellCallId: result.call_id || '',
+            callProvider: 'retell',
+            callRegisteredAt: serverTimestamp()
+          });
+        } catch (callErr) {
+          console.error(callErr);
+          await updateDoc(bookingRef, {
+            callStatus: 'failed',
+            voiceAgentError: callErr.message,
+            confirmationSource: 'manual_admin'
+          });
+        }
+      }
+
       e.target.reset();
-      triggerSuccessExperience(bookingType === 'table' ? 'Table Secured' : 'Venue Request Sent', 'We look forward to hosting you in our sanctuary.');
+      triggerSuccessExperience(
+        bookingType === 'table' ? 'Table Request Sent' : 'Venue Request Sent',
+        voiceAgentEnabled ? 'Our voice assistant will call you shortly to confirm.' : 'Your request is waiting for Lumina to confirm.'
+      );
       setBookingView('dashboard');
     } catch(err) {
       console.error(err);
@@ -331,6 +408,9 @@ export default function App() {
   const getStatusStyle = (status) => {
     switch(status) {
       case 'pending': return 'bg-yellow-100 text-yellow-700';
+      case 'confirmed': return 'bg-[#ADEBB3]/40 text-green-800';
+      case 'calling': return 'bg-blue-100 text-blue-700';
+      case 'call_failed': return 'bg-red-100 text-red-700';
       case 'preparing': return 'bg-orange-100 text-orange-700';
       case 'out_for_delivery': return 'bg-blue-100 text-blue-700';
       case 'delivered': return 'bg-[#ADEBB3]/40 text-green-800'; // Cafe Green match
@@ -357,7 +437,7 @@ export default function App() {
           </div>
           <div className="hidden md:flex items-center gap-8">
             {['Home', 'Menu', 'Hub'].map(link => (
-              <a key={link} href={`#${link.toLowerCase()}`} className="text-[#3E2F2F] font-medium hover:text-[#6F4E37] transition-all">{link}</a>
+              <a key={link} href={link === 'Hub' ? '/admin' : `#${link.toLowerCase()}`} className="text-[#3E2F2F] font-medium hover:text-[#6F4E37] transition-all">{link}</a>
             ))}
           </div>
           <div className="flex items-center gap-2 md:gap-4">
@@ -499,7 +579,14 @@ export default function App() {
                                     {b.type === 'table' ? `${b.partySize} · ${b.preference}` : `${b.eventType}`}
                                   </td>
                                   <td className="p-3 text-right">
-                                     <span className="bg-[#ADEBB3]/30 text-green-700 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider">Confirmed</span>
+                                     <span className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${getStatusStyle(b.status)}`}>
+                                        {getStatusLabel(b.status)}
+                                     </span>
+                                     {b.callStatus && b.callStatus !== 'disabled' && (
+                                       <span className="block text-[10px] text-gray-400 mt-1">
+                                         Call: {getStatusLabel(b.callStatus)}
+                                       </span>
+                                     )}
                                   </td>
                                </tr>
                             ))}
